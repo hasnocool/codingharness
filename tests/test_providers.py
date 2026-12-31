@@ -189,6 +189,28 @@ def test_client_classifies_rate_limit_without_leaking_key() -> None:
 
 
 @pytest.mark.asyncio
+async def test_client_rotates_key_after_402() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("authorization") == "Bearer broke-key":
+            return httpx.Response(402, json={})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "paid-for"}}]})
+
+    client = OpenAICompatibleClient(
+        PROVIDER_BY_ID["groq"],
+        api_keys=(SecretStr("broke-key"), SecretStr("funded-key")),
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        response = await client.chat(
+            ModelSpec("groq", "openai/gpt-oss-120b", free_tier=True),
+            (Message("user", "hi"),),
+        )
+        assert response.content == "paid-for"
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_router_blocks_paid_model_before_any_http_call() -> None:
     calls = 0
 

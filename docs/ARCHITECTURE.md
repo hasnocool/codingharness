@@ -12,7 +12,7 @@ API, orchestrator, engineering workers, trace processors, evaluation workers and
 
 ## Logical domains
 - Interface/API: HTTP, WebSocket, CLI, TUI and web; long-running work is outside request lifecycle.
-- Runtime: agent execution, context assembly, planning, tool invocation, review, verification and recovery.
+- Runtime: agent execution, context assembly, planning, tool invocation, review, verification and recovery. First consumer: a LangGraph draft/critique loop over a LangChain chat-model adapter that delegates to the model gateway (`evolve.agent`), keeping LangChain/LangGraph above — never bypassing — the zero-cost policy.
 - Orchestration: task state machines, dependency graphs, bounded worker pools, scheduling, leases, checkpoints, cancellation and recovery.
 - Model infrastructure: hosted free-tier provider adapters (one OpenAI-compatible client for Groq, OpenRouter, Gemini, Cerebras, NVIDIA NIM, Hugging Face, Z.AI, LLM7, Agnes and OpenCode Zen; DeepSeek is credentialled but paid-blocked), a curated free-model catalog, per-provider key rotation with cooldowns, a zero-cost policy that blocks paid/unverified models before any request, routing with fallback and rate-limit cooldowns, and measured performance profiles. Local/self-hosted models are out of scope.
 - Tool infrastructure: permissioned filesystem, terminal, Git, browser, editor and test adapters.

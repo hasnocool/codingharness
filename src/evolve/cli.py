@@ -89,5 +89,36 @@ async def _list_live(settings: Settings, policy: ZeroCostPolicy) -> None:
         await router.aclose()
 
 
+@app.command()
+def agent(
+    task: Annotated[str, typer.Argument(help="Task for the LangGraph draft/critique loop.")],
+    model_ref: Annotated[
+        str | None,
+        typer.Option(help="Model ref 'provider:model_id'; default: router preferences."),
+    ] = None,
+    max_rounds: Annotated[int, typer.Option(help="Max draft rounds.")] = 2,
+) -> None:
+    """Run one task through the LangGraph draft/critique loop (free models only)."""
+    settings = get_settings()
+    asyncio.run(_run_agent(settings, task, model_ref, max_rounds))
+
+
+async def _run_agent(settings: Settings, task: str, model_ref: str | None, max_rounds: int) -> None:
+    from evolve.agent import EvolveFreeChatModel, run_task
+
+    router = build_router(settings)
+    try:
+        model = EvolveFreeChatModel(router=router, model_ref=model_ref)
+        try:
+            final = await run_task(model, task, max_rounds=max_rounds)
+        except ProviderError as exc:
+            typer.echo(f"agent failed: {exc}")
+            raise typer.Exit(code=1) from exc
+    finally:
+        await router.aclose()
+    typer.echo(f"rounds: {final['rounds']}  critique: {final['critique']}")
+    typer.echo(final["draft"])
+
+
 if __name__ == "__main__":
     app()

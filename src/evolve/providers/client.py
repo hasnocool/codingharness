@@ -3,7 +3,7 @@
 One adapter serves every catalog provider because they all implement
 OpenAI-compatible ``/chat/completions`` and ``/models`` endpoints. Keys
 are held only as ``SecretStr`` and never appear in reprs, logs, or error
-messages. Multiple keys per provider rotate: a key returning 429/401/403
+messages. Multiple keys per provider rotate: a key returning 429/402/401/403
 is cooled down and the next key is tried within the same request.
 """
 
@@ -106,7 +106,7 @@ class OpenAICompatibleClient:
             error = _error_for_status(self.spec.provider_id, response.status_code)
             assert isinstance(error, ProviderError)
             last_error = error
-            rotatable = response.status_code in (401, 403, 429)
+            rotatable = response.status_code in (401, 402, 403, 429)
             if not rotatable or position == len(attempts) - 1:
                 raise error
             if index is not None and self._cooldown_seconds > 0:
