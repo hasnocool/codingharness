@@ -12,6 +12,7 @@ from evolve import __version__
 from evolve.config import Settings, get_settings
 from evolve.database import Database
 from evolve.logging_config import configure_logging
+from evolve.providers import PROVIDERS, build_router, catalog_for_provider
 
 logger = structlog.get_logger(__name__)
 
@@ -29,6 +30,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             connect_timeout_seconds=active_settings.database_connect_timeout_seconds,
         )
         application.state.database = database
+        # Zero-cost model router; with no provider keys it stays empty and
+        # chat calls fail with a configuration error instead of spending.
+        application.state.model_router = build_router(active_settings)
         logger.info(
             "application_starting",
             environment=active_settings.environment,
@@ -39,6 +43,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.info("database_connected")
             yield
         finally:
+            router = getattr(application.state, "model_router", None)
+            if router is not None:
+                await router.aclose()
             await database.dispose()
             logger.info("application_stopped")
 
@@ -71,6 +78,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 content={"status": "not_ready", "reason": "database_unavailable"},
             )
         return {"status": "ready"}
+
+    @application.get("/api/v1/models", tags=["models"])
+    async def list_models(request: Request) -> dict[str, Any]:
+        """Report free-tier catalog, configured providers and cost policy.
+
+        Reports key *presence* only; key values are never exposed. Makes no
+        provider calls, so it cannot incur cost or rate-limit consumption.
+        """
+        router: Any = getattr(request.app.state, "model_router", None)
+        configured: tuple[str, ...] = router.configured_provider_ids if router else ()
+        return {
+            "policy": {
+                "mode": "paid_override" if active_settings.model_allow_paid_models else "free_only",
+                "allow_paid_models": active_settings.model_allow_paid_models,
+            },
+            "preferences": list(active_settings.model_preferences),
+            "providers": [
+                {
+                    "id": spec.provider_id,
+                    "name": spec.display_name,
+                    "configured": spec.provider_id in configured,
+                    "models": [
+                        {
+                            "ref": model.ref,
+                            "model_id": model.model_id,
+                            "free_tier": model.free_tier,
+                            "context_window_tokens": model.context_window_tokens,
+                            "pricing_zero_cost": (
+                                model.pricing.is_zero_cost if model.pricing else None
+                            ),
+                        }
+                        for model in catalog_for_provider(spec.provider_id)
+                    ],
+                }
+                for spec in PROVIDERS
+            ],
+        }
 
     return application
 

@@ -13,6 +13,7 @@ dependencies = [
   "aiosqlite>=0.21",
   "asyncpg>=0.30",
   "fastapi>=0.115",
+  "httpx>=0.28",
   "opentelemetry-api>=1.29",
   "opentelemetry-sdk>=1.29",
   "pydantic-settings>=2.7",
@@ -26,7 +27,6 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "asgi-lifespan>=2.1",
-  "httpx>=0.28",
   "mypy>=1.14",
   "pytest>=8.3",
   "pytest-asyncio>=0.25",

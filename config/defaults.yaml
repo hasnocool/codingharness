@@ -11,6 +11,18 @@ database:
   connect_timeout_seconds: 5
   startup_create_schema: false
 
+models:
+  # Hosted free tiers only. Paid/unverified models are blocked by the
+  # router before any request unless allow_paid_models is explicitly true
+  # (which logs a warning per non-free request). Mirror of EVOLVE_MODEL_*.
+  allow_paid_models: false
+  request_timeout_seconds: 60
+  cooldown_seconds: 60
+  max_fallback_attempts: 3
+  max_concurrent_requests: 4
+  preferences: []
+  providers: [groq, openrouter, gemini, cerebras, nvidia, huggingface, zai, llm7, agnes, deepseek, opencode]
+
 runtime:
   max_concurrent_agents: 4
   task_timeout_seconds: 1800

@@ -7,6 +7,7 @@
 - Runtime: real subprocesses and local repositories for cancellation, timeouts, file changes, Git worktrees, output limits and cleanup.
 - Evaluation: isolated replay of versioned engineering tasks using development, validation and held-out datasets.
 - Security: path traversal, prompt injection boundaries, credential redaction, permission enforcement, sandboxing, candidate tampering and evaluator protection.
+- Zero-cost policy: paid/unverified models are rejected before any HTTP call (mock-transport call-count assertions), paid override admits with warning, fallback/cooldown across providers, and provider keys never appear in responses, logs or errors.
 - End-to-end: real task, tool execution, verification, trace capture, injected signal, candidate generation, replay and promotion/rollback.
 
 ## Quality gates

@@ -25,7 +25,7 @@ Use structured concurrency, bounded queues/semaphores, cancellation propagation,
 ## Configuration
 Configuration is environment-first and validated at startup. EVOLVE_ is the environment prefix. .env is local development only and must not be committed. Secret settings use secret-aware types and are excluded from logs/config dumps.
 
-Settings cover environment, service identity, bind address, log level, database URL/timeout, worker concurrency, operation timeouts, trace export, model provider references and security/learning policy.
+Settings cover environment, service identity, bind address, log level, database URL/timeout, worker concurrency, operation timeouts, trace export, hosted free-tier model provider keys and model policy (`EVOLVE_MODEL_*`, see Model routing), and security/learning policy.
 
 ## Persistence
 PostgreSQL is authoritative for organizations, users, projects, tasks, sessions, agents/workers, models, normalized traces, signals, diagnoses, capabilities, evaluations, deployments, checkpoints and audit events.
@@ -45,7 +45,11 @@ Tasks have immutable requirements and acceptance criteria. Planning produces dep
 Initial roles: architect, researcher, implementer, debugger, reviewer, tester and evolution researcher. Roles are configurations over shared runtime contracts.
 
 ## Model routing
-Providers implement a project-owned async interface. Registry records include tested capabilities, context limits, availability, rate limits, latency, tool-call reliability and cost. Availability and free-tier eligibility are rechecked immediately before requests. Fallback respects deadlines and cancellation. Routing decisions and outcomes are traced.
+Evolve is specialized to **hosted free tiers only**. One async OpenAI-compatible adapter (`evolve.providers.client`) serves Groq, OpenRouter, Google Gemini, Cerebras, NVIDIA NIM, Hugging Face, Z.AI, LLM7, Agnes and OpenCode Zen (DeepSeek is registered but paid-blocked); there are no vendor SDKs and no local/self-hosted model support. Multiple keys per provider (`EVOLVE_<PROVIDER>_API_KEYS` JSON lists, plus legacy singular keys) rotate inside the client: a key returning 429/401/403 is cooled down and the next key is tried. A zero-cost policy (`evolve.providers.policy`) runs before every request and admits a model only when it is verified free: for OpenRouter, provider-reported pricing of exactly $0 or a `:free` model (pricing is authoritative there); for other providers, a curated free-tier catalog entry (which wins over list pricing reported by free-quota providers such as Groq) or provider-reported $0 pricing. Paid models (known price > $0, non-curated) and pricing-unverified models raise `PaidModelBlockedError` and are never contacted. The single override `EVOLVE_MODEL_ALLOW_PAID_MODELS=true` admits them with a warning log per request.
+
+The router (`evolve.providers.router`) tries candidates in preference/catalog order, falls back on rate-limit/unavailability/timeout/auth failures, cools failed models down in memory, bounds concurrency with a semaphore and attempts with `EVOLVE_MODEL_MAX_FALLBACK_ATTEMPTS`, and propagates cancellation. Registry records include tested capabilities, context limits, availability, rate limits, latency, tool-call reliability and cost. Free-tier status changes without notice: recheck with `evolve models list --live` (live `/models` discovery, including OpenRouter pricing) before trusting catalog entries. Routing decisions and outcomes — provider, model, tokens, cost, verified-free flag, latency — are logged/traced; API keys are never logged.
+
+Implemented routes: `GET /api/v1/models` (catalog, configured-provider presence, policy mode; no provider calls, no key values) and `evolve models list [--live]`.
 
 ## Tool execution and sandboxing
 Tools declare schemas, permissions, timeouts, side effects and resource limits. Outputs are untrusted. Commands execute without shell interpolation by default. Repository modifications occur in scoped worktrees. Browser sessions, credentials and filesystem roots are isolated by project/task. Tool invocations create trace spans.
@@ -86,8 +90,8 @@ The evolution manager owns candidate state, branch/worktree isolation, static an
 Autonomous promotion is allowed only for eligible change classes after mandatory gates pass. Permission expansion, secret-policy changes and removal of security controls require out-of-band authorization.
 
 ## API contract
-M0 routes: GET /health/live and GET /health/ready.
-Planned namespaces: /api/v1/projects, /tasks, /sessions, /traces, /signals, /improvements, /capabilities, /evaluations, /evolution and /models.
+M0 routes: GET /health/live and GET /health/ready. Also implemented: GET /api/v1/models (free-tier catalog and policy status).
+Planned namespaces: /api/v1/projects, /tasks, /sessions, /traces, /signals, /improvements, /capabilities, /evaluations and /evolution.
 
 Long-running task submission returns an identifier; progress is delivered through persisted events and WebSocket subscriptions.
 
