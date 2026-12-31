@@ -23,6 +23,7 @@ The API binds to 127.0.0.1:8000 by default. Do not expose the development server
 | EVOLVE_DATABASE_ECHO | false | SQL statement logging |
 | EVOLVE_DATABASE_CONNECT_TIMEOUT_SECONDS | 5 | Connection timeout |
 | EVOLVE_MODEL_ALLOW_PAID_MODELS | false | Allow paid/unverified models (logs a warning per non-free request) |
+| EVOLVE_MODEL_ALLOWED_PROVIDERS | ["openrouter", "nvidia"] | Quota-backed provider allowlist (JSON list; empty = all). Models from other providers are blocked even if free/paid-override |
 | EVOLVE_MODEL_REQUEST_TIMEOUT_SECONDS | 60 | Per-request provider timeout |
 | EVOLVE_MODEL_COOLDOWN_SECONDS | 60 | Fallback cooldown after rate-limit/failure |
 | EVOLVE_MODEL_MAX_FALLBACK_ATTEMPTS | 3 | Max candidate models tried per request |

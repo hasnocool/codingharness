@@ -92,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "policy": {
                 "mode": "paid_override" if active_settings.model_allow_paid_models else "free_only",
                 "allow_paid_models": active_settings.model_allow_paid_models,
+                "allowed_providers": list(active_settings.model_allowed_providers),
             },
             "preferences": list(active_settings.model_preferences),
             "providers": [
@@ -99,6 +100,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "id": spec.provider_id,
                     "name": spec.display_name,
                     "configured": spec.provider_id in configured,
+                    "allowed": (
+                        not active_settings.model_allowed_providers
+                        or spec.provider_id in active_settings.model_allowed_providers
+                    ),
                     "models": [
                         {
                             "ref": model.ref,

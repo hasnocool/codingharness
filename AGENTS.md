@@ -22,7 +22,7 @@ Build a Python-first autonomous software engineering platform whose execution tr
 16. Record meaningful failures with structured context and stable failure identifiers.
 17. Do not claim completion unless required tests and acceptance checks have actually passed.
 18. Avoid unrelated files, dependencies, formatting churn and workspace changes.
-19. Use only free, zero-cost hosted models by default. Never send a request to a paid or pricing-unverified model unless the operator explicitly set `EVOLVE_MODEL_ALLOW_PAID_MODELS=true`; that override must log a warning. New providers must be OpenAI-compatible free-tier endpoints behind `evolve.providers`, and new catalog entries require free-tier verification (`evolve models list --live`).
+19. Use only free, zero-cost hosted models by default, and only from quota-backed providers (`EVOLVE_MODEL_ALLOWED_PROVIDERS`, default `openrouter` + `nvidia`). Never send a request to a paid or pricing-unverified model unless the operator explicitly set `EVOLVE_MODEL_ALLOW_PAID_MODELS=true`; that override must log a warning and does not bypass the provider allowlist. New providers must be OpenAI-compatible free-tier endpoints behind `evolve.providers`, and new catalog entries require free-tier verification (`evolve models list --live`).
 
 ## Async and concurrency requirements
 - Prefer native async clients and SQLAlchemy async APIs.
@@ -61,5 +61,5 @@ A task is complete only when acceptance criteria are met, relevant tests pass, l
 - Alembic owns schema migrations; never create production schema implicitly at application startup.
 - OpenTelemetry-compatible tracing is the instrumentation target.
 - Model, tool and workflow integrations remain replaceable behind project-owned interfaces.
-- Model use is specialized to hosted free tiers (Groq, OpenRouter `:free`, Google Gemini free tier, Cerebras, NVIDIA NIM, Hugging Face, Z.AI, LLM7, Agnes, OpenCode Zen free models) via one OpenAI-compatible adapter. Local/self-hosted models and paid APIs (e.g. DeepSeek, credentialled but blocked) are out of scope unless the paid override above is deliberately enabled.
+- Model use is specialized to quota-backed hosted free tiers — by default OpenRouter (`:free`) and NVIDIA NIM only (`EVOLVE_MODEL_ALLOWED_PROVIDERS`); other credentialled providers (Groq, Gemini, Cerebras, Hugging Face, Z.AI, LLM7, Agnes, OpenCode Zen, DeepSeek) stay blocked until added to that allowlist — via one OpenAI-compatible adapter. Local/self-hosted models and paid APIs are out of scope unless the paid override above is deliberately enabled (and the provider is allowlisted).
 - Autonomous capability promotion is allowed only through the protected evaluation and deployment lifecycle.

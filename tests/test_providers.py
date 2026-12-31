@@ -60,6 +60,55 @@ def test_policy_curated_free_entry_wins_over_list_pricing_except_openrouter() ->
     assert not policy.check(openrouter_curated).allowed
 
 
+def test_policy_provider_allowlist_blocks_even_curated_free_and_override() -> None:
+    groq_free = ModelSpec("groq", "openai/gpt-oss-120b", free_tier=True)
+    restricted = ZeroCostPolicy(allowed_providers=frozenset({"openrouter", "nvidia"}))
+    decision = restricted.check(groq_free)
+    assert not decision.allowed and "not in allowed" in decision.reason
+    assert not restricted.allows_provider("groq")
+    assert restricted.allows_provider("nvidia")
+    # Paid override does NOT bypass the provider allowlist
+    override = ZeroCostPolicy(allow_paid=True, allowed_providers=frozenset({"nvidia"}))
+    assert not override.check(groq_free).allowed
+    # Unrestricted by default (direct construction in unit tests)
+    assert ZeroCostPolicy().allows_provider("groq")
+
+
+def test_settings_default_allowed_providers_are_quota_backed() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.model_allowed_providers == ["openrouter", "nvidia"]
+
+
+@pytest.mark.asyncio
+async def test_router_default_candidates_skip_disallowed_providers() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    def client(provider_id: str) -> OpenAICompatibleClient:
+        return OpenAICompatibleClient(
+            PROVIDER_BY_ID[provider_id],
+            api_key=SecretStr("test-key"),
+            transport=httpx.MockTransport(handler),
+        )
+
+    router = FreeModelRouter(
+        {"groq": client("groq"), "nvidia": client("nvidia")},
+        ZeroCostPolicy(allowed_providers=frozenset({"nvidia"})),
+    )
+    try:
+        response = await router.complete(ChatRequest(messages=(Message("user", "hi"),)))
+        assert response.provider_id == "nvidia"
+        with pytest.raises(PaidModelBlockedError):
+            await router.complete(
+                ChatRequest(
+                    messages=(Message("user", "hi"),),
+                    model_ref="groq:openai/gpt-oss-120b",
+                )
+            )
+    finally:
+        await router.aclose()
+
+
 def test_policy_blocks_paid_and_unverified_by_default() -> None:
     policy = ZeroCostPolicy()
     paid = policy.check(PAID)
@@ -322,7 +371,13 @@ async def test_models_endpoint_never_leaks_keys(client: httpx.AsyncClient) -> No
     response = await client.get("/api/v1/models")
     assert response.status_code == 200
     body = response.json()
-    assert body["policy"] == {"mode": "free_only", "allow_paid_models": False}
+    assert body["policy"] == {
+        "mode": "free_only",
+        "allow_paid_models": False,
+        "allowed_providers": ["openrouter", "nvidia"],
+    }
+    allowed_ids = {p["id"] for p in body["providers"] if p["allowed"]}
+    assert allowed_ids == {"openrouter", "nvidia"}
     assert {p["id"] for p in body["providers"]} == {
         "groq",
         "openrouter",

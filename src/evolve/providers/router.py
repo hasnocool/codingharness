@@ -102,7 +102,11 @@ class FreeModelRouter:
                 seen.add(spec.ref)
                 ordered.append(spec)
         for spec in CATALOG:
-            if spec.provider_id in self._clients and spec.ref not in seen:
+            if (
+                spec.provider_id in self._clients
+                and self._policy.allows_provider(spec.provider_id)
+                and spec.ref not in seen
+            ):
                 seen.add(spec.ref)
                 ordered.append(spec)
         return tuple(ordered)
@@ -122,7 +126,17 @@ class FreeModelRouter:
                 "no model provider API keys configured "
                 "(set e.g. EVOLVE_GROQ_API_KEY); see .env.example"
             )
-        candidates = [spec for spec in self._candidates(request) if not self._in_cooldown(spec.ref)]
+        raw_candidates = self._candidates(request)
+        if not raw_candidates:
+            allowed = (
+                ", ".join(sorted(self._policy.allowed_providers))
+                if self._policy.allowed_providers
+                else "(unrestricted)"
+            )
+            raise ModelNotConfiguredError(
+                f"no allowed configured provider serves any candidate model (allowed: {allowed})"
+            )
+        candidates = [spec for spec in raw_candidates if not self._in_cooldown(spec.ref)]
         if not candidates:
             raise ProviderUnavailableError("all candidate models are cooling down")
         errors: list[tuple[str, ProviderError]] = []
@@ -233,7 +247,10 @@ def build_router(settings: Settings) -> FreeModelRouter:
             )
     return FreeModelRouter(
         clients,
-        ZeroCostPolicy(allow_paid=settings.model_allow_paid_models),
+        ZeroCostPolicy(
+            allow_paid=settings.model_allow_paid_models,
+            allowed_providers=frozenset(settings.model_allowed_providers),
+        ),
         preferences=settings.model_preferences,
         cooldown_seconds=settings.model_cooldown_seconds,
         max_fallback_attempts=settings.model_max_fallback_attempts,
