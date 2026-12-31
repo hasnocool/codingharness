@@ -9,7 +9,7 @@ class PaidModelBlockedError(ProviderError):
     """The zero-cost policy rejected a paid or unverified model."""
 
     def __init__(self, model_ref: str, reason: str) -> None:
-        super().__init__(f"model {model_ref!r} blocked by zero-cost policy: {reason}")
+        super().__init__(f"model {model_ref!r} blocked by model policy: {reason}")
         self.model_ref = model_ref
         self.reason = reason
 

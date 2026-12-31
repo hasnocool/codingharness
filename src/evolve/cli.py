@@ -48,9 +48,13 @@ def list_models(
 ) -> None:
     """List catalog models, configured providers and zero-cost verdicts."""
     settings = get_settings()
-    policy = ZeroCostPolicy(allow_paid=settings.model_allow_paid_models)
+    policy = ZeroCostPolicy(
+        allow_paid=settings.model_allow_paid_models,
+        allowed_providers=frozenset(settings.model_allowed_providers),
+    )
     mode = "paid_override" if settings.model_allow_paid_models else "free_only"
     typer.echo(f"policy: {mode} (allow_paid_models={settings.model_allow_paid_models})")
+    typer.echo(f"allowed_providers: {', '.join(settings.model_allowed_providers) or '(all)'}")
     if settings.model_preferences:
         typer.echo(f"preferences: {', '.join(settings.model_preferences)}")
 

@@ -41,11 +41,25 @@ class ZeroCostPolicy:
     so the router logs loudly.
     """
 
-    def __init__(self, allow_paid: bool = False) -> None:
+    def __init__(
+        self,
+        allow_paid: bool = False,
+        allowed_providers: frozenset[str] | None = None,
+    ) -> None:
         self.allow_paid = allow_paid
+        # None or empty means unrestricted (all providers); a non-empty
+        # set is a hard allowlist: models from other providers are
+        # blocked even if curated free and even under the paid override.
+        self.allowed_providers = frozenset(p.strip().lower() for p in allowed_providers or ())
+
+    def allows_provider(self, provider_id: str) -> bool:
+        """Return True when ``provider_id`` passes the provider allowlist."""
+        return not self.allowed_providers or provider_id in self.allowed_providers
 
     def check(self, model: ModelSpec) -> PolicyDecision:
         """Return the policy verdict for ``model`` without any I/O."""
+        if not self.allows_provider(model.provider_id):
+            return PolicyDecision(False, False, False, "provider not in allowed providers")
         if model.provider_id == "openrouter":
             if model.pricing is not None:
                 if model.pricing.is_zero_cost:

@@ -16,6 +16,8 @@ models:
   # router before any request unless allow_paid_models is explicitly true
   # (which logs a warning per non-free request). Mirror of EVOLVE_MODEL_*.
   allow_paid_models: false
+  # Quota-backed providers only; empty list = all providers.
+  allowed_providers: [openrouter, nvidia]
   request_timeout_seconds: 60
   cooldown_seconds: 60
   max_fallback_attempts: 3
