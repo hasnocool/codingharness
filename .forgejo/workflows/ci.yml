@@ -1,0 +1,60 @@
+# Forgejo Actions CI — local mirror of .github/workflows/ci.yml.
+#
+# Runs on the local `evolve-local` Forgejo runner with the host label
+# `ubuntu-latest:host` (native execution, no container isolation — trusted
+# local repository only). Differences from the GitHub workflow:
+#   - No `services:` block (host runners do not support services); the
+#     migration step uses the already-running local PostgreSQL container
+#     and is skipped gracefully when it is unreachable.
+#   - uv is preinstalled on the host, so no setup-uv action is needed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality and tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    env:
+      EVOLVE_DATABASE_URL: postgresql+asyncpg://evolve:evolve@127.0.0.1:5432/evolve
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: uv sync --python ${{ matrix.python-version }} --extra dev
+
+      - name: Apply PostgreSQL migrations (skipped if server unreachable)
+        run: |
+          if timeout 2 bash -c '</dev/tcp/127.0.0.1/5432' 2>/dev/null; then
+            uv run --python ${{ matrix.python-version }} alembic upgrade head
+          else
+            echo "::notice::PostgreSQL not reachable at 127.0.0.1:5432 - skipping migration check"
+          fi
+
+      - name: Lint
+        run: uv run --python ${{ matrix.python-version }} ruff check .
+
+      - name: Check formatting
+        run: uv run --python ${{ matrix.python-version }} ruff format --check .
+
+      - name: Type check
+        run: uv run --python ${{ matrix.python-version }} mypy src
+
+      - name: Test
+        run: uv run --python ${{ matrix.python-version }} pytest
