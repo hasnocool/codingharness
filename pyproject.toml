@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "project-evolve"
+version = "0.1.0"
+description = "A trace-driven, self-improving autonomous software engineering harness."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "alembic>=1.14",
+  "aiosqlite>=0.21",
+  "asyncpg>=0.30",
+  "fastapi>=0.115",
+  "opentelemetry-api>=1.29",
+  "opentelemetry-sdk>=1.29",
+  "pydantic-settings>=2.7",
+  "python-dotenv>=1.0",
+  "sqlalchemy[asyncio]>=2.0.36,<3",
+  "structlog>=24.4",
+  "typer>=0.15",
+  "uvicorn[standard]>=0.34",
+]
+
+[project.optional-dependencies]
+dev = [
+  "asgi-lifespan>=2.1",
+  "httpx>=0.28",
+  "mypy>=1.14",
+  "pytest>=8.3",
+  "pytest-asyncio>=0.25",
+  "ruff>=0.9",
+]
+
+[project.scripts]
+evolve = "evolve.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/evolve"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["alembic.*", "uvicorn.*"]
+ignore_missing_imports = true

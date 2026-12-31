@@ -1,0 +1,32 @@
+app:
+  name: Project Evolve
+  environment: development
+  host: 127.0.0.1
+  port: 8000
+  log_level: INFO
+
+database:
+  url: postgresql+asyncpg://evolve:evolve@127.0.0.1:5432/evolve
+  echo: false
+  connect_timeout_seconds: 5
+  startup_create_schema: false
+
+runtime:
+  max_concurrent_agents: 4
+  task_timeout_seconds: 1800
+  tool_timeout_seconds: 120
+  shutdown_grace_seconds: 20
+
+learning:
+  continuous_signal_detection: true
+  scheduled_deep_analysis: true
+  deep_analysis_interval_minutes: 360
+  autonomous_promotion: true
+  require_held_out_evaluation: true
+  require_canary: true
+
+security:
+  redact_secrets_before_persistence: true
+  isolate_candidate_execution: true
+  allow_candidate_permission_expansion: false
+  protect_evaluator_and_release_gates: true
