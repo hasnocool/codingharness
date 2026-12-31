@@ -35,12 +35,15 @@ FIX_PATCH = (
 )
 
 
-def _handler(content: str) -> httpx.MockTransport:
+def _handler(content: str | list[str]) -> httpx.MockTransport:
+    contents = [content] if isinstance(content, str) else list(content)
+
     def handle(request: httpx.Request) -> httpx.Response:
+        text = contents.pop(0) if len(contents) > 1 else contents[0]
         return httpx.Response(
             200,
             json={
-                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
             },
         )
@@ -136,6 +139,120 @@ def test_load_jsonl(tmp_path: Path) -> None:
         {"instance_id": "x", "FAIL_TO_PASS": '["a::t1", "b::t2"]', "PASS_TO_PASS": "[]"}
     )
     assert parsed.fail_to_pass == ("a::t1", "b::t2")
+
+
+def test_repo_tools_read_search_list_and_escape_guard(tmp_path: Path) -> None:
+    from evolve.bench.agent import RepoTools
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("def target():\n    return 1\n")
+    (tmp_path / "note.txt").write_text("plain")
+    tools = RepoTools(tmp_path)
+    assert "target" in tools.read_file("pkg/mod.py")
+    assert "pkg/mod.py:1" in tools.search(r"def\s+target")
+    assert "pkg/" in tools.list_dir(".")
+    assert "escapes" in tools.read_file("../../etc/passwd")
+    assert "escapes" in tools.search("x", relative="/etc")
+    assert "ERROR" in tools.read_file("missing.py")
+
+
+@pytest.mark.asyncio
+async def test_agent_reads_then_patches(tmp_path: Path) -> None:
+    repo, sha = _make_repo(tmp_path)
+    instance = BenchInstance(
+        instance_id="test__calc-2",
+        repo=str(repo),
+        base_commit=sha,
+        problem_statement="add(a, b) returns a - b; fix it",
+        fail_to_pass=("tests/test_calc.py::test_add",),
+    )
+    turns = [
+        "```action\nREAD calc.py\n```",
+        "The return uses subtraction.\n```diff\n" + FIX_PATCH + "```",
+    ]
+    router = _groq_router(_handler(turns))
+    runner = BenchRunner(
+        router,
+        EvolveFreeChatModel(router=router, model_ref=REF),
+        repos_dir=tmp_path / "repos",
+        trace_dir=tmp_path / "traces",
+        test_timeout_s=120.0,
+        agent_steps=4,
+    )
+    out = tmp_path / "results.jsonl"
+    try:
+        summary = await runner.run([instance], out)
+    finally:
+        await router.aclose()
+    assert summary["resolved"] == 1
+    events: list[str] = []
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    trace_text = _read_text(Path(rows[0]["trace_file"]))
+    for line in trace_text.splitlines():
+        events.append(json.loads(line)["event_type"])
+    assert events.count("tool_call") == 1
+    assert "patch_applied" in events and "bench_instance_end" in events
+
+
+def test_action_regex_matches_reply() -> None:
+    from evolve.bench.runner import _ACTION_RE
+
+    reply = "```action\nREAD calc.py\n```"
+    assert _ACTION_RE.search(reply)
+    assert _ACTION_RE.search("plain text, no action") is None
+
+
+class _SlowModel:
+    """Minimal BaseChatModel stand-in that always exceeds a turn deadline."""
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):  # type: ignore[no-untyped-def]
+        import asyncio
+
+        from langchain_core.messages import AIMessage
+        from langchain_core.outputs import ChatGeneration, ChatResult
+
+        await asyncio.sleep(30)
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="late"))])
+
+    @property
+    def _llm_type(self) -> str:
+        return "slow-stub"
+
+
+@pytest.mark.asyncio
+async def test_agent_turn_timeout_keeps_run_going(tmp_path: Path) -> None:
+    from evolve.bench.runner import BenchRunner
+
+    repo, sha = _make_repo(tmp_path)
+    instance = BenchInstance(
+        instance_id="test__slow-1",
+        repo=str(repo),
+        base_commit=sha,
+        problem_statement="slow model",
+        fail_to_pass=("tests/test_calc.py::test_add",),
+    )
+    router = _groq_router(_handler("unused"))
+    runner = BenchRunner(
+        router,
+        _SlowModel(),  # type: ignore[arg-type]
+        repos_dir=tmp_path / "repos",
+        trace_dir=tmp_path / "traces",
+        test_timeout_s=30.0,
+        agent_steps=1,
+        turn_timeout_s=1.0,
+    )
+    out = tmp_path / "results.jsonl"
+    try:
+        summary = await runner.run([instance], out)
+    finally:
+        await router.aclose()
+    # Turn timed out and the loop ended without a patch: instance reports
+    # an error row instead of hanging or crashing.
+    assert summary["total"] == 1
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert rows[0]["status"] == "error"
+    trace_text = _read_text(Path(rows[0]["trace_file"]))
+    assert "agent_turn_timeout" in trace_text
 
 
 def _read_text(path: Path) -> str:

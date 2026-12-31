@@ -50,6 +50,7 @@ class FreeModelRouter:
         max_concurrent_requests: int = 4,
         clock: Callable[[], float] = time.monotonic,
         on_trace: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        max_output_tokens: int | None = None,
     ) -> None:
         self._clients = clients
         self._policy = policy
@@ -58,6 +59,7 @@ class FreeModelRouter:
         self._max_fallback_attempts = max_fallback_attempts
         self._clock = clock
         self._on_trace = on_trace
+        self._max_output_tokens = max_output_tokens
         self._semaphore = asyncio.Semaphore(max_concurrent_requests)
         self._cooldown_until: dict[str, float] = {}
 
@@ -200,7 +202,7 @@ class FreeModelRouter:
                         spec,
                         request.messages,
                         temperature=request.temperature,
-                        max_tokens=request.max_tokens,
+                        max_tokens=request.max_tokens or self._max_output_tokens,
                         verified_free=decision.verified_free,
                     )
             except _RETRYABLE as exc:
@@ -341,4 +343,5 @@ def build_router(settings: Settings, trace: Any = None) -> FreeModelRouter:
         max_fallback_attempts=settings.model_max_fallback_attempts,
         max_concurrent_requests=settings.model_max_concurrent_requests,
         on_trace=trace.record_event if trace is not None else None,
+        max_output_tokens=settings.model_max_output_tokens or None,
     )

@@ -162,6 +162,12 @@ def bench_run(
     ] = None,
     model_ref: Annotated[str | None, typer.Option(help="Model ref 'provider:model_id'.")] = None,
     test_timeout: Annotated[float, typer.Option(help="Per-test-command timeout seconds.")] = 600.0,
+    agent_steps: Annotated[
+        int, typer.Option(help="Max agent inspection/patch turns per instance.")
+    ] = 8,
+    turn_timeout: Annotated[
+        float, typer.Option(help="Wall-clock timeout per agent turn (seconds).")
+    ] = 240.0,
 ) -> None:
     """Run SWE-bench instances: generate patch, apply, run FAIL_TO_PASS tests."""
     settings = get_settings()
@@ -176,6 +182,8 @@ def bench_run(
             traces,
             model_ref,
             test_timeout,
+            agent_steps,
+            turn_timeout,
         )
     )
 
@@ -190,6 +198,8 @@ async def _run_bench(
     traces: str | None,
     model_ref: str | None,
     test_timeout: float,
+    agent_steps: int,
+    turn_timeout: float,
 ) -> None:
     from pathlib import Path
 
@@ -215,6 +225,8 @@ async def _run_bench(
             trace_dir=Path(traces or settings.trace_directory or ".evolve/traces"),
             secrets=secrets,
             test_timeout_s=test_timeout,
+            agent_steps=agent_steps,
+            turn_timeout_s=turn_timeout,
         )
         summary = await runner.run(instances, Path(out))
     except ProviderError as exc:

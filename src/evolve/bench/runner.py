@@ -1,13 +1,14 @@
 """SWE-bench runner: generate patch, apply in a worktree, run tests. Filename: runner.py.
 
-v1 scope (honest limitations): the agent is zero-context — it receives only
-the problem statement and hints (no repository inspection/retrieval, which
-is the M2 context-assembly milestone), so real SWE-bench resolve rates are
-expected to be low. Test execution assumes a Python/pytest environment
-already set up in the cloned repo and runs locally in a detached git
-worktree (no Docker isolation; official SWE-bench Docker evaluation is a
-separate step). Every model message, patch step and test run is written to
-a per-instance trace file via ``TraceRecorder``.
+The agent inspects the worktree through bounded READ/SEARCH/LIST actions
+(see ``agent.py``) before emitting a patch, with ``git apply --check``
+repair turns. Remaining limitations: no code execution/edit tools (the
+model only reads and finally emits a diff), test execution assumes a
+Python/pytest environment already set up in the cloned repo and runs
+locally in a detached git worktree (no Docker isolation; official
+SWE-bench Docker evaluation is a separate step). Every model message,
+tool call, patch step and test run is written to a per-instance trace
+file via ``TraceRecorder``.
 """
 
 import asyncio
@@ -23,18 +24,32 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
+from evolve.bench.agent import RepoTools, dispatch_action
 from evolve.bench.dataset import BenchInstance
 from evolve.providers import FreeModelRouter
 from evolve.tracing import TraceRecorder
 
-_TEMPLATE = """Fix the GitHub issue below by producing a unified diff patch.
-Reply with ONLY a ```diff fenced block containing the patch. Do not explain.
-Repository: {repo} at base commit {base_commit}
+_TEMPLATE = (
+    "Fix the GitHub issue below in repository {repo} at base commit {base_commit}.\n"
+    "\n"
+    "You may inspect the repository first. Reply with exactly one action block.\n"
+    "Arguments are plain text: paths and literal search patterns WITHOUT quotes\n"
+    "(SEARCH treats the argument as a Python regex). One action block:\n"
+    "```action\nREAD <relative/path>\n```\n"
+    "or\n"
+    "```action\nSEARCH <pattern>\n```\n"
+    "or\n"
+    "```action\nLIST <relative/dir>\n```\n"
+    "\n"
+    "When you know the fix, reply with ONLY a ```diff fenced block containing the\n"
+    "unified diff patch. Do not explain outside the blocks.\n"
+    "\n"
+    "Issue:\n{problem}{hints}{feedback}"
+)
 
-Issue:
-{problem}{hints}{feedback}"""
+_ACTION_RE = re.compile(r"```action\s*\n\s*(READ|SEARCH|LIST)\b[ \t]*(.*?)\s*```", re.DOTALL)
 
 
 def extract_patch(text: str) -> str:
@@ -113,7 +128,8 @@ class BenchRunner:
         trace_dir: Path,
         secrets: tuple[str, ...] = (),
         test_timeout_s: float = 600.0,
-        patch_attempts: int = 2,
+        agent_steps: int = 8,
+        turn_timeout_s: float = 240.0,
     ) -> None:
         self._router = router
         self._model = model
@@ -121,7 +137,8 @@ class BenchRunner:
         self._trace_dir = trace_dir
         self._secrets = secrets
         self._test_timeout_s = test_timeout_s
-        self._patch_attempts = patch_attempts
+        self._agent_steps = agent_steps
+        self._turn_timeout_s = turn_timeout_s
 
     async def _ensure_repo(self, instance: BenchInstance, trace: TraceRecorder) -> Path:
         repo_ref = instance.repo
@@ -155,28 +172,73 @@ class BenchRunner:
         trace: TraceRecorder,
         scratch: Path,
     ) -> str:
-        feedback = ""
+        """Agentic patch loop: inspect via READ/SEARCH/LIST, then emit a diff.
+
+        Each step is one model call. Action blocks run bounded RepoTools
+        and feed results back as tool-result messages; a diff block is
+        validated with ``git apply --check`` and repaired (error fed back)
+        while steps remain.
+        """
+        tools = RepoTools(worktree)
+        prompt = _TEMPLATE.format(
+            repo=instance.repo,
+            base_commit=instance.base_commit,
+            problem=instance.problem_statement,
+            hints=f"\nHints:\n{instance.hints_text}" if instance.hints_text else "",
+            feedback="",
+        )
+        messages: list[BaseMessage] = [
+            SystemMessage(content="You are a precise software engineer."),
+            HumanMessage(content=prompt),
+        ]
         patch = ""
-        for attempt in range(1, self._patch_attempts + 1):
-            prompt = _TEMPLATE.format(
-                repo=instance.repo,
-                base_commit=instance.base_commit,
-                problem=instance.problem_statement,
-                hints=f"\nHints:\n{instance.hints_text}" if instance.hints_text else "",
-                feedback=f"\nPrevious attempt failed:\n{feedback}\n" if feedback else "",
-            )
-            response = await self._model.ainvoke(
-                [
-                    SystemMessage(content="You are a precise software engineer."),
-                    HumanMessage(content=prompt),
-                ]
-            )
-            patch = extract_patch(str(response.content))
-            await trace.record(
-                "patch_extracted", attempt=attempt, patch_chars=len(patch), patch=patch
-            )
+        for step in range(1, self._agent_steps + 1):
+            try:
+                # Overall wall-clock deadline per turn: free-tier models
+                # occasionally loop to the output cap for many minutes,
+                # and per-chunk HTTP timeouts never fire while bytes flow.
+                response = await asyncio.wait_for(
+                    self._model.ainvoke(messages), timeout=self._turn_timeout_s
+                )
+            except TimeoutError:
+                await trace.record(
+                    "agent_turn_timeout", step=step, timeout_seconds=self._turn_timeout_s
+                )
+                messages.append(AIMessage(content="(timed out)"))
+                messages.append(
+                    HumanMessage(
+                        content="Your previous reply timed out (too long). "
+                        "Reply with ONE short action block or a short diff."
+                    )
+                )
+                continue
+            content = str(response.content)
+            await trace.record("agent_turn", step=step, content=content)
+            action_match = _ACTION_RE.search(content)
+            if action_match:
+                action = action_match.group(1).upper()
+                # Strip surrounding quotes/backticks models like to wrap
+                # arguments in (SEARCH matches them literally otherwise).
+                argument = action_match.group(2).strip().strip("\"'")
+                result = dispatch_action(tools, action, argument)
+                await trace.record(
+                    "tool_call", step=step, tool=action, argument=argument, result=result
+                )
+                messages.append(AIMessage(content=content))
+                messages.append(
+                    HumanMessage(content=f"[tool result for {action} {argument}]\n{result}")
+                )
+                continue
+            patch = extract_patch(content)
+            await trace.record("patch_extracted", step=step, patch_chars=len(patch), patch=patch)
+            messages.append(AIMessage(content=content))
             if not patch:
-                feedback = "No unified diff found in your reply. Reply with only a ```diff block."
+                messages.append(
+                    HumanMessage(
+                        content="No unified diff found. Inspect with an action block "
+                        "or reply with only a ```diff block."
+                    )
+                )
                 continue
             patch_file = scratch / "candidate.patch"
             patch_file.write_text(patch, encoding="utf-8")
@@ -189,7 +251,14 @@ class BenchRunner:
             )
             if check.exit_code == 0:
                 return patch
-            feedback = f"`git apply --check` failed (exit {check.exit_code}):\n{check.stderr}"
+            messages.append(
+                HumanMessage(
+                    content=(
+                        f"`git apply --check` failed (exit {check.exit_code}):\n"
+                        f"{check.stderr}\nFix the patch or inspect more files."
+                    )
+                )
+            )
         return patch
 
     @staticmethod
@@ -388,9 +457,16 @@ async def run_bench(
     out_jsonl: Path,
     secrets: tuple[str, ...] = (),
     test_timeout_s: float = 600.0,
+    agent_steps: int = 8,
 ) -> dict[str, Any]:
     """Convenience wrapper: run instances and return the summary dict."""
     runner = BenchRunner(
-        router, model, repos_dir, trace_dir, secrets=secrets, test_timeout_s=test_timeout_s
+        router,
+        model,
+        repos_dir,
+        trace_dir,
+        secrets=secrets,
+        test_timeout_s=test_timeout_s,
+        agent_steps=agent_steps,
     )
     return await runner.run(instances, out_jsonl)

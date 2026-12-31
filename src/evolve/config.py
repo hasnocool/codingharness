@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     model_cooldown_seconds: float = Field(default=60.0, ge=0)
     model_max_fallback_attempts: int = Field(default=3, ge=1)
     model_max_concurrent_requests: int = Field(default=4, ge=1)
+    # Cap model output tokens so a free-tier repetition loop cannot run
+    # for many minutes; 0 means provider default.
+    model_max_output_tokens: int = Field(default=8192, ge=0)
     # Ordered "provider:model_id" preferences, e.g.
     # EVOLVE_MODEL_PREFERENCES='["groq:llama-3.3-70b-versatile"]' (JSON list).
     # Empty means: use the curated free catalog order for configured providers.

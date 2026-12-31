@@ -339,6 +339,36 @@ async def test_discover_merges_catalog_when_pricing_absent() -> None:
 
 
 @pytest.mark.asyncio
+async def test_router_applies_output_token_cap() -> None:
+    import json as _json
+
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(_json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "x"}}]})
+
+    client = OpenAICompatibleClient(
+        PROVIDER_BY_ID["groq"],
+        api_key=SecretStr("test-key"),
+        transport=httpx.MockTransport(handler),
+    )
+    router = FreeModelRouter(
+        {"groq": client},
+        ZeroCostPolicy(),
+        preferences=("groq:openai/gpt-oss-120b",),
+        max_output_tokens=8192,
+    )
+    try:
+        await router.complete(
+            ChatRequest(messages=(Message("user", "hi"),), model_ref="groq:openai/gpt-oss-120b")
+        )
+        assert seen.get("max_tokens") == 8192
+    finally:
+        await router.aclose()
+
+
+@pytest.mark.asyncio
 async def test_router_skips_unconfigured_preference() -> None:
     def ok(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
