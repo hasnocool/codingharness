@@ -11,7 +11,7 @@ Canonical event envelope, schema versioning, correlated spans, async recorder, d
 Exit: reconstruct a real agent session from correlated trace events without persisting secrets.
 
 ## M2 — Basic engineering runtime
-Provider-independent model interface, model registry, task intake, acceptance criteria, repository reconnaissance, context assembly, terminal/filesystem/Git/test tools, planner, executor, reviewer, verifier and recovery.
+Provider-independent model interface over hosted free tiers only (zero-cost policy, curated catalog, fallback routing — landed early with the `evolve.providers` gateway), model registry, task intake, acceptance criteria, repository reconnaissance, context assembly, terminal/filesystem/Git/test tools, planner, executor, reviewer, verifier and recovery.
 
 Exit: complete a real repository task with reproducible verification and complete traces.
 

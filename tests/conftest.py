@@ -15,6 +15,7 @@ async def client(tmp_path) -> AsyncIterator[AsyncClient]:
     """Run the app lifespan with an isolated SQLite database."""
     database_path = tmp_path / "evolve-test.db"
     settings = Settings(
+        _env_file=None,
         database_url=f"sqlite+aiosqlite:///{database_path}",
         environment="test",
         log_level="WARNING",

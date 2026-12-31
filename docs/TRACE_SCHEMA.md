@@ -12,6 +12,7 @@ The trace format reconstructs what the harness observed, requested, executed and
 - actor identity: user, agent, worker or system.
 - harness_version and exact active capability versions.
 - provider_id, model_id and tool_id when applicable.
+- For model calls: token usage, `cost_usd` (provider-reported or computed; `0` for verified-free), and `verified_free` under the zero-cost policy. Blocked paid/unverified attempts record the policy decision and never become provider requests.
 - duration_ms and outcome when applicable.
 - payload_ref or redacted structured payload.
 - redaction status and content classification.

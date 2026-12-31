@@ -15,11 +15,14 @@ The repository is initialized with the Python package, configuration, FastAPI li
 - [x] Add liveness/readiness endpoints and SQLite-backed API tests.
 - [x] Add PostgreSQL Docker Compose service and CI workflow.
 - [x] Document architecture, technical specification, roadmap, data model, trace schema, security, testing and operations.
-- [ ] Execute clean local installation and full verification.
+- [x] Specialize model access to hosted free tiers only: zero-cost policy (paid/unverified models blocked before any request; `EVOLVE_MODEL_ALLOW_PAID_MODELS=true` override logs a warning), OpenAI-compatible async gateway for Groq/OpenRouter/Gemini/Cerebras (`src/evolve/providers/`), fallback routing with cooldowns, `GET /api/v1/models`, `evolve models list [--live]`, docs/config updates. `httpx` moved to runtime dependencies; generated `uv.lock` needs committing after review.
+- [x] Execute clean local installation and full verification (local Python 3.12 via uv; PostgreSQL/CI items below still outstanding).
 - [ ] Resolve the initial GitHub Actions failures.
 - [ ] Complete independent M0 review.
 
 ## Verification evidence and limitations
+- Credential import (2026-12-30): LLM entries from `~/APIKEYS.md` imported into gitignored `.env` (mode 600; non-LLM secrets excluded) — Groq ×1, OpenRouter ×2, NVIDIA ×5, Hugging Face ×2, Z.AI ×2, LLM7 ×1, Agnes ×1, DeepSeek ×1, OpenCode ×2 distinct keys. Settings gained plural per-provider key lists with in-client rotation/cooldown; providers expanded (NVIDIA NIM, Hugging Face, Z.AI, LLM7, Agnes via `https://apihub.agnes-ai.com/v1`, OpenCode Zen, DeepSeek paid-blocked) and catalog updated to live-verified model IDs. Gemini/Cerebras have no valid-format key in `~/APIKEYS.md` (`GOOGLE_AISTUDIO_SERVICE` is a 22-char service token) and remain unconfigured. Live verification executed: `evolve models list --live` authenticated to Groq/OpenRouter/NVIDIA/Hugging Face/Z.AI/LLM7/Agnes/OpenCode/DeepSeek with policy-allowed counts groq 3, openrouter 18, nvidia 3, huggingface 1, zai 2, llm7 2, agnes 1, opencode 4, deepseek 0 (paid-blocked as intended); one real Groq chat completion returned expected content at $0 verified-free cost. Policy refined: curated free-tier entries win over list pricing for free-quota providers; OpenRouter pricing remains authoritative. Two bugs found and fixed via live evidence: discovery merge ignoring curated entries when pricing present, and DeepSeek merge force-marking free.
+- Free-model specialization (this change), executed locally 2026-12-30: baseline before edits was pytest 2 passed, mypy clean, with 2 pre-existing Ruff errors in `migrations/versions/0001_initial.py` (import style only; fixed). After edits: `uv run ruff check .` clean, `uv run ruff format --check .` clean (33 files), `uv run mypy src` clean (17 files), `uv run pytest -q` 18 passed. Manual checks: `uv run evolve models list` shows free-only policy and catalog; `GET /api/v1/models` returned 200 with correct configured flags and no key leakage. PostgreSQL migration and CI remain unverified.
 - GitHub Actions was triggered by pushes to main. Runs for commits 307e65c and dd4afd8 failed; the run for 9c75fac was cancelled; the run for ff5ea9d also failed.
 - The GitHub connector returned no job steps and could not retrieve the failed job logs. The cause is therefore unknown; do not assume a source-level failure or a runner/infrastructure failure.
 - A local clone could not be performed in the current execution environment because outbound DNS resolution for github.com was unavailable. No local pytest, Ruff, mypy or PostgreSQL migration result is claimed.
@@ -46,9 +49,14 @@ The repository is initialized with the Python package, configuration, FastAPI li
 - No credentials are committed.
 - Independent review has no unresolved critical/high-severity findings.
 
+## Next task after M0 verification: wire the gateway into M1/M2
+1. Add a live smoke check (one free-tier key per provider) exercising `evolve models list --live`, one real chat completion per provider, and 429 fallback behavior; record evidence here without keys.
+2. Persist the model registry (`Model`/`ModelCall` with usage, `cost_usd`, `verified_free`) when the M1 trace schema lands; cooldown state is currently in-memory per process.
+3. Add streaming and tool-call support to the gateway when M2 agent roles need them.
+
 ## Known limitations
-- No engineering agent execution loop.
-- No model provider adapters or model router.
+- No engineering agent execution loop (the free-model gateway exists but nothing calls it yet outside `/api/v1/models` and the CLI).
+- Gateway has no streaming, tool calling, embeddings, or persistent registry; catalog free-tier entries are curated and can go stale — verify with `--live`.
 - No task scheduler or worker pool.
 - No production trace collector, signal miner or replay engine.
 - No capability generation or autonomous deployment.

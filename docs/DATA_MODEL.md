@@ -15,8 +15,8 @@ PostgreSQL is authoritative for shared runtime state. Large payloads and raw art
 | Agent | id, role, configuration_version | Runtime identity |
 | Worker | id, host_id, lease, health | Execution process |
 | ModelProvider | id, adapter, endpoint_ref | Provider configuration |
-| Model | id, provider_id, capabilities, limits | Model registry |
-| ModelCall | id, session_id, model_id, latency, outcome | Inference record |
+| Model | id, provider_id, capabilities, limits, free_tier_verified, pricing | Model registry (hosted free tiers only by default) |
+| ModelCall | id, session_id, model_id, latency, outcome, token usage, cost_usd, verified_free | Inference record |
 | TraceEvent | id, trace_id, span_id, event_type, timestamp, payload_ref | Normalized event |
 | TraceArtifact | id, event_id, uri, content_hash, classification | Raw payload/artifact |
 | ToolCall | id, event_id, tool_id, permission_set, outcome | Tool execution |
