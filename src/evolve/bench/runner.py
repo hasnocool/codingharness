@@ -26,7 +26,12 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
-from evolve.bench.agent import RepoTools, dispatch_action
+from evolve.bench.agent import (
+    RepoTools,
+    dispatch_action,
+    dispatch_write,
+    run_bash,
+)
 from evolve.bench.dataset import BenchInstance
 from evolve.providers import FreeModelRouter
 from evolve.tracing import TraceRecorder
@@ -37,19 +42,30 @@ _TEMPLATE = (
     "You may inspect the repository first. Reply with exactly one action block.\n"
     "Arguments are plain text: paths and literal search patterns WITHOUT quotes\n"
     "(SEARCH treats the argument as a Python regex). One action block:\n"
-    "```action\nREAD <relative/path>\n```\n"
+    "```action\nREAD <relative/path> [start] [end]\n```\n"
+    "(READ with start/end reads only those 1-based lines — prefer this for large\n"
+    "files; a bare READ of a large file is truncated.)\n"
     "or\n"
     "```action\nSEARCH <pattern>\n```\n"
     "or\n"
     "```action\nLIST <relative/dir>\n```\n"
+    "or run a shell command in the worktree (60s timeout, output bounded;\n"
+    "no sudo, no destructive/system commands — they are blocked):\n"
+    "```action\nBASH <command>\n```\n"
     "\n"
-    "When you know the fix, reply with ONLY a ```diff fenced block containing the\n"
+    "To edit, repeat for each file:\n"
+    "<<<WRITE <relative/path>\n"
+    "<complete new contents of the file>\n"
+    ">>>\n"
+    "\n"
+    "Alternatively you may reply with ONLY a ```diff fenced block containing the\n"
     "unified diff patch. Do not explain outside the blocks.\n"
     "\n"
     "Issue:\n{problem}{hints}{feedback}"
 )
 
-_ACTION_RE = re.compile(r"```action\s*\n\s*(READ|SEARCH|LIST)\b[ \t]*(.*?)\s*```", re.DOTALL)
+_ACTION_RE = re.compile(r"```action\s*\n\s*(READ|SEARCH|LIST|BASH)\b[ \t]*(.*?)\s*```", re.DOTALL)
+_WRITE_RE = re.compile(r"<<<WRITE .+?\n.*?^>>>", re.DOTALL | re.MULTILINE)
 
 
 def extract_patch(text: str) -> str:
@@ -171,13 +187,15 @@ class BenchRunner:
         worktree: Path,
         trace: TraceRecorder,
         scratch: Path,
-    ) -> str:
-        """Agentic patch loop: inspect via READ/SEARCH/LIST, then emit a diff.
+    ) -> tuple[str, bool]:
+        """Agentic patch loop: inspect via READ/SEARCH/LIST, then emit changes.
 
         Each step is one model call. Action blocks run bounded RepoTools
-        and feed results back as tool-result messages; a diff block is
-        validated with ``git apply --check`` and repaired (error fed back)
-        while steps remain.
+        and feed results back as tool-result messages; WRITE blocks apply
+        whole-file edits directly (patch captured via ``git diff``,
+        ``already_applied=True``); a diff block is validated with
+        ``git apply --check`` and repaired (error fed back) while steps
+        remain. Returns ``(patch, already_applied)``.
         """
         tools = RepoTools(worktree)
         prompt = _TEMPLATE.format(
@@ -220,13 +238,46 @@ class BenchRunner:
                 # Strip surrounding quotes/backticks models like to wrap
                 # arguments in (SEARCH matches them literally otherwise).
                 argument = action_match.group(2).strip().strip("\"'")
-                result = dispatch_action(tools, action, argument)
+                if action == "BASH":
+                    result = await run_bash(worktree, argument, trace)
+                else:
+                    result = dispatch_action(tools, action, argument)
                 await trace.record(
                     "tool_call", step=step, tool=action, argument=argument, result=result
                 )
                 messages.append(AIMessage(content=content))
                 messages.append(
                     HumanMessage(content=f"[tool result for {action} {argument}]\n{result}")
+                )
+                continue
+            if _WRITE_RE.search(content):
+                write_report = dispatch_write(worktree, content)
+                await trace.record(
+                    "tool_call", step=step, tool="WRITE", argument="files", result=write_report
+                )
+                messages.append(AIMessage(content=content))
+                if write_report.startswith("ERROR") or "REJECTED" in write_report:
+                    messages.append(HumanMessage(content=f"[write result]\n{write_report}"))
+                    continue
+                diff_result = await _run_cmd(
+                    ["git", "diff"],
+                    cwd=worktree,
+                    timeout_s=60.0,
+                    trace=trace,
+                    label="git_diff_after_write",
+                )
+                patch = diff_result.stdout if diff_result.exit_code == 0 else ""
+                await trace.record(
+                    "patch_extracted",
+                    step=step,
+                    patch_chars=len(patch),
+                    patch=patch,
+                    source="git_diff_after_write",
+                )
+                if patch:
+                    return patch, True
+                messages.append(
+                    HumanMessage(content="[write result]\nNo changes were produced; try again.")
                 )
                 continue
             patch = extract_patch(content)
@@ -250,16 +301,19 @@ class BenchRunner:
                 label="git_apply_check",
             )
             if check.exit_code == 0:
-                return patch
+                return patch, False
             messages.append(
                 HumanMessage(
                     content=(
                         f"`git apply --check` failed (exit {check.exit_code}):\n"
-                        f"{check.stderr}\nFix the patch or inspect more files."
+                        f"{check.stderr}\n"
+                        "Your diff is malformed. Do NOT retry a diff: instead "
+                        "write the complete corrected file(s) using the "
+                        "<<<WRITE path ... >>> blocks."
                     )
                 )
             )
-        return patch
+        return patch, False
 
     @staticmethod
     def _pytest_args(names: Sequence[str]) -> list[str]:
@@ -354,23 +408,28 @@ class BenchRunner:
             )
             if add.exit_code != 0:
                 raise RuntimeError(f"worktree add failed: {add.stderr[:500]}")
-            patch = await self._generate_patch(instance, worktree, trace, scratch)
+            patch, already_applied = await self._generate_patch(instance, worktree, trace, scratch)
             if not patch:
                 row.update(status="error", resolved=False, error="no valid patch generated")
                 return row
-            patch_file = scratch / "candidate.patch"
-            patch_file.write_text(patch, encoding="utf-8")
-            applied = await _run_cmd(
-                ["git", "apply", str(patch_file)],
-                cwd=worktree,
-                timeout_s=60.0,
-                trace=trace,
-                label="git_apply",
-            )
-            if applied.exit_code != 0:
-                row.update(status="unresolved", resolved=False, error="patch failed to apply")
-                return row
-            await trace.record("patch_applied", patch=patch)
+            if already_applied:
+                # WRITE-based edits are already in the worktree; the patch
+                # was captured via `git diff` for provenance only.
+                await trace.record("patch_applied", patch=patch, source="write_tool")
+            else:
+                patch_file = scratch / "candidate.patch"
+                patch_file.write_text(patch, encoding="utf-8")
+                applied = await _run_cmd(
+                    ["git", "apply", str(patch_file)],
+                    cwd=worktree,
+                    timeout_s=60.0,
+                    trace=trace,
+                    label="git_apply",
+                )
+                if applied.exit_code != 0:
+                    row.update(status="unresolved", resolved=False, error="patch failed to apply")
+                    return row
+                await trace.record("patch_applied", patch=patch)
             if instance.test_patch:
                 test_patch_file = scratch / "test.patch"
                 test_patch_file.write_text(instance.test_patch, encoding="utf-8")
