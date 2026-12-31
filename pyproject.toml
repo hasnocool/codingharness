@@ -34,6 +34,9 @@ dev = [
   "pytest-asyncio>=0.25",
   "ruff>=0.9",
 ]
+bench = [
+    "datasets>=3.0",
+]
 
 [project.scripts]
 evolve = "evolve.cli:app"
@@ -66,5 +69,5 @@ no_implicit_optional = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["alembic.*", "uvicorn.*"]
+module = ["alembic.*", "uvicorn.*", "datasets.*"]
 ignore_missing_imports = true

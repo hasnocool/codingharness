@@ -39,6 +39,21 @@ Local `.env` credentials were imported from the operator's `~/APIKEYS.md` (LLM e
 
 Local Compose credentials are development-only. Replace them and use a secret manager before deployment.
 
+## Benchmarking (SWE-bench) and tracing
+
+```bash
+uv sync --extra dev --extra bench
+uv run evolve bench list princeton-nlp/SWE-bench_Lite --limit 5
+uv run evolve bench run princeton-nlp/SWE-bench_Lite --limit 5 --out bench-results.jsonl
+uv run evolve bench run <instances.jsonl> --instance <instance_id>  # local SWE-bench-format file
+```
+
+Each instance runs in a detached git worktree at `base_commit`: an agentic loop (bounded `READ`/`READ`-with-line-range/`SEARCH`/`LIST`/`WRITE`/`BASH` actions, `--agent-steps`, default 8) has the model produce changes — either by writing complete files (captured as a patch via `git diff`, applied in-place; preferred fallback when a diff is malformed) or by emitting a unified-diff block validated with `git apply --check` — the instance `test_patch` is applied, and FAIL_TO_PASS/PASS_TO_PASS tests run via pytest (official Docker evaluation remains a separate step).
+
+`BASH` runs commands as the harness user in the worktree with a 60s timeout and bounded output; a conservative denylist blocks the most catastrophic patterns (`sudo`, `rm -rf /`, `mkfs`, `dd of=/dev/...`, shutdown/reboot, `curl|sh`, fork bombs). **BASH is not a sandbox** — every command is traced (`subprocess` event with `bash_tool` label), but production or untrusted-repo use requires container isolation per the security model. Safety: `--turn-timeout` (default 240s) bounds each model turn — free-tier models can loop to the output cap for many minutes, and per-chunk HTTP timeouts never fire while bytes flow; `EVOLVE_MODEL_MAX_OUTPUT_TOKENS` (default 8192) caps generation length. Results append one JSON row per instance to the results file plus a per-run `summary.json`.
+
+Tracing: set `EVOLVE_TRACE_DIRECTORY` (app) or use bench trace output (default `.evolve/traces/<run_id>/<instance_id>.trace.jsonl`). Events are append-only JSONL with sequence numbers: `model_request` (full messages), `model_response` (content, usage, cost, verified-free), `model_error`, `model_blocked`, `agent_turn` (raw model reply per agent step), `tool_call` (action, argument, result), `agent_turn_timeout`, `subprocess` (git/pytest commands, exit codes, bounded output), `patch_extracted`, `patch_applied`, and bench lifecycle events. Secrets are redacted (configured values + key shapes) and fields are size-bounded before writing. Test execution assumes the cloned repo's Python environment is already importable; non-pytest repos need an instance `test_cmd`.
+
 ## Database lifecycle
 Run migrations explicitly: uv run alembic upgrade head; inspect with uv run alembic current. Never rely on application startup to create or mutate production schema.
 

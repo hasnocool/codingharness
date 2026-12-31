@@ -124,5 +124,123 @@ async def _run_agent(settings: Settings, task: str, model_ref: str | None, max_r
     typer.echo(final["draft"])
 
 
+bench_app = typer.Typer(help="Run SWE-bench-compatible benchmarks with full message tracing.")
+app.add_typer(bench_app, name="bench")
+
+
+@bench_app.command("list")
+def bench_list(
+    dataset: Annotated[
+        str, typer.Argument(help="JSONL path or HF name (e.g. princeton-nlp/SWE-bench_Lite).")
+    ],
+    limit: Annotated[int | None, typer.Option(help="Max instances to show.")] = None,
+) -> None:
+    """List bench instances without running them."""
+    from evolve.bench import load_dataset
+
+    for instance in load_dataset(dataset, limit=limit):
+        typer.echo(
+            f"{instance.instance_id}  repo={instance.repo} base={instance.base_commit[:12]} "
+            f"fail_to_pass={len(instance.fail_to_pass)} pass_to_pass={len(instance.pass_to_pass)}"
+        )
+
+
+@bench_app.command("run")
+def bench_run(
+    dataset: Annotated[
+        str, typer.Argument(help="JSONL path or HF name (e.g. princeton-nlp/SWE-bench_Lite).")
+    ],
+    limit: Annotated[int | None, typer.Option(help="Max instances to run.")] = None,
+    instance: Annotated[
+        list[str] | None, typer.Option("--instance", help="Only this instance_id (repeatable).")
+    ] = None,
+    out: Annotated[str, typer.Option(help="Results JSONL output path.")] = "bench-results.jsonl",
+    repos_dir: Annotated[str, typer.Option(help="Where repos are cloned/cached.")] = "bench-repos",
+    traces: Annotated[
+        str | None,
+        typer.Option(help="Trace directory (default: EVOLVE_TRACE_DIRECTORY or .evolve/traces)."),
+    ] = None,
+    model_ref: Annotated[str | None, typer.Option(help="Model ref 'provider:model_id'.")] = None,
+    test_timeout: Annotated[float, typer.Option(help="Per-test-command timeout seconds.")] = 600.0,
+    agent_steps: Annotated[
+        int, typer.Option(help="Max agent inspection/patch turns per instance.")
+    ] = 8,
+    turn_timeout: Annotated[
+        float, typer.Option(help="Wall-clock timeout per agent turn (seconds).")
+    ] = 240.0,
+) -> None:
+    """Run SWE-bench instances: generate patch, apply, run FAIL_TO_PASS tests."""
+    settings = get_settings()
+    asyncio.run(
+        _run_bench(
+            settings,
+            dataset,
+            limit,
+            tuple(instance or ()),
+            out,
+            repos_dir,
+            traces,
+            model_ref,
+            test_timeout,
+            agent_steps,
+            turn_timeout,
+        )
+    )
+
+
+async def _run_bench(
+    settings: Settings,
+    dataset: str,
+    limit: int | None,
+    instance_ids: tuple[str, ...],
+    out: str,
+    repos_dir: str,
+    traces: str | None,
+    model_ref: str | None,
+    test_timeout: float,
+    agent_steps: int,
+    turn_timeout: float,
+) -> None:
+    from pathlib import Path
+
+    from evolve.agent import EvolveFreeChatModel
+    from evolve.bench import BenchRunner, load_dataset
+    from evolve.providers import PROVIDERS
+
+    instances = load_dataset(dataset, limit=limit, instance_ids=instance_ids)
+    if not instances:
+        typer.echo("no instances matched")
+        raise typer.Exit(code=1)
+    secrets = tuple(
+        key.get_secret_value()
+        for spec in PROVIDERS
+        for key in settings.provider_api_keys(spec.provider_id)
+    )
+    router = build_router(settings)
+    try:
+        runner = BenchRunner(
+            router,
+            EvolveFreeChatModel(router=router, model_ref=model_ref),
+            repos_dir=Path(repos_dir),
+            trace_dir=Path(traces or settings.trace_directory or ".evolve/traces"),
+            secrets=secrets,
+            test_timeout_s=test_timeout,
+            agent_steps=agent_steps,
+            turn_timeout_s=turn_timeout,
+        )
+        summary = await runner.run(instances, Path(out))
+    except ProviderError as exc:
+        typer.echo(f"bench failed: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        await router.aclose()
+    typer.echo(
+        f"run {summary['run_id']}: {summary['resolved']}/{summary['total']} resolved "
+        f"({summary['errors']} errors, {summary['skipped']} skipped)"
+    )
+    typer.echo(f"results: {summary['results_file']}")
+    typer.echo(f"traces:  {summary['trace_dir']}")
+
+
 if __name__ == "__main__":
     app()
