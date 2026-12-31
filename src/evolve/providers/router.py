@@ -2,7 +2,8 @@
 
 import asyncio
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
 
 import structlog
 
@@ -48,6 +49,7 @@ class FreeModelRouter:
         max_fallback_attempts: int = 3,
         max_concurrent_requests: int = 4,
         clock: Callable[[], float] = time.monotonic,
+        on_trace: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self._clients = clients
         self._policy = policy
@@ -55,8 +57,22 @@ class FreeModelRouter:
         self._cooldown_seconds = cooldown_seconds
         self._max_fallback_attempts = max_fallback_attempts
         self._clock = clock
+        self._on_trace = on_trace
         self._semaphore = asyncio.Semaphore(max_concurrent_requests)
         self._cooldown_until: dict[str, float] = {}
+
+    def set_on_trace(self, on_trace: Callable[[dict[str, Any]], Awaitable[None]] | None) -> None:
+        """Swap the trace callback (e.g. per-instance recorders in bench runs)."""
+        self._on_trace = on_trace
+
+    async def _emit(self, event: dict[str, Any]) -> None:
+        """Send a trace event; tracing failures never break a model call."""
+        if self._on_trace is None:
+            return
+        try:
+            await self._on_trace(event)
+        except Exception:
+            logger.warning("trace_emit_failed", event_type=event.get("event_type"))
 
     @property
     def configured_provider_ids(self) -> tuple[str, ...]:
@@ -157,8 +173,27 @@ class FreeModelRouter:
                 continue
             decision = self._policy.check(spec)
             if not decision.allowed:
+                await self._emit(
+                    {
+                        "event_type": "model_blocked",
+                        "model_ref": spec.ref,
+                        "reason": decision.reason,
+                    }
+                )
                 raise PaidModelBlockedError(spec.ref, decision.reason)
             attempts += 1
+            await self._emit(
+                {
+                    "event_type": "model_request",
+                    "model_ref": spec.ref,
+                    "provider_id": spec.provider_id,
+                    "model_id": spec.model_id,
+                    "verified_free": decision.verified_free,
+                    "messages": [m.to_dict() for m in request.messages],
+                    "temperature": request.temperature,
+                    "max_tokens": request.max_tokens,
+                }
+            )
             try:
                 async with self._semaphore:
                     response = await client.chat(
@@ -169,6 +204,14 @@ class FreeModelRouter:
                         verified_free=decision.verified_free,
                     )
             except _RETRYABLE as exc:
+                await self._emit(
+                    {
+                        "event_type": "model_error",
+                        "model_ref": spec.ref,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
+                )
                 self._cool_down(spec.ref)
                 errors.append((spec.ref, exc))
                 logger.warning(
@@ -178,6 +221,14 @@ class FreeModelRouter:
                 )
                 continue
             except ProviderAuthError as exc:
+                await self._emit(
+                    {
+                        "event_type": "model_error",
+                        "model_ref": spec.ref,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
+                )
                 self._cool_down(spec.ref)
                 errors.append((spec.ref, exc))
                 logger.warning(
@@ -186,8 +237,38 @@ class FreeModelRouter:
                     error_type=type(exc).__name__,
                 )
                 continue
-            except ProviderRequestError:
+            except ProviderRequestError as exc:
+                await self._emit(
+                    {
+                        "event_type": "model_error",
+                        "model_ref": spec.ref,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
+                )
                 raise
+            await self._emit(
+                {
+                    "event_type": "model_response",
+                    "model_ref": spec.ref,
+                    "provider_id": response.provider_id,
+                    "model_id": response.model_id,
+                    "content": response.content,
+                    "finish_reason": response.finish_reason,
+                    "verified_free": response.verified_free,
+                    "latency_seconds": response.latency_seconds,
+                    "usage": {
+                        "prompt_tokens": response.usage.prompt_tokens,
+                        "completion_tokens": response.usage.completion_tokens,
+                        "total_tokens": response.usage.total_tokens,
+                        "cost_usd": (
+                            str(response.usage.cost_usd)
+                            if response.usage.cost_usd is not None
+                            else None
+                        ),
+                    },
+                }
+            )
             logger.info(
                 "model_call_completed",
                 provider_id=spec.provider_id,
@@ -233,8 +314,12 @@ class FreeModelRouter:
         return tuple(merged)
 
 
-def build_router(settings: Settings) -> FreeModelRouter:
-    """Build a router from settings; providers without keys are skipped."""
+def build_router(settings: Settings, trace: Any = None) -> FreeModelRouter:
+    """Build a router from settings; providers without keys are skipped.
+
+    ``trace`` may be a ``TraceRecorder``; its ``record_event`` receives
+    model_request/model_response/model_error/model_blocked events.
+    """
     clients: dict[str, OpenAICompatibleClient] = {}
     for provider_id, spec in PROVIDER_BY_ID.items():
         keys = settings.provider_api_keys(provider_id)
@@ -255,4 +340,5 @@ def build_router(settings: Settings) -> FreeModelRouter:
         cooldown_seconds=settings.model_cooldown_seconds,
         max_fallback_attempts=settings.model_max_fallback_attempts,
         max_concurrent_requests=settings.model_max_concurrent_requests,
+        on_trace=trace.record_event if trace is not None else None,
     )

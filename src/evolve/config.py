@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     # override). Empty list disables the restriction (all providers).
     # Env format: EVOLVE_MODEL_ALLOWED_PROVIDERS='["openrouter","nvidia"]'
     model_allowed_providers: list[str] = Field(default_factory=lambda: ["openrouter", "nvidia"])
+    # When set, the app router traces model messages to
+    # <trace_directory>/app.trace.jsonl (bench runs use their own files).
+    trace_directory: str | None = None
 
     # Singular keys (back-compat) plus plural lists per provider. Plural
     # env values are JSON lists, e.g. EVOLVE_NVIDIA_API_KEYS='["k1","k2"]'.

@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -32,7 +33,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.database = database
         # Zero-cost model router; with no provider keys it stays empty and
         # chat calls fail with a configuration error instead of spending.
-        application.state.model_router = build_router(active_settings)
+        trace = None
+        if active_settings.trace_directory:
+            from evolve.tracing import TraceRecorder
+
+            secrets = tuple(
+                key.get_secret_value()
+                for spec in PROVIDERS
+                for key in active_settings.provider_api_keys(spec.provider_id)
+            ) + (active_settings.database_url.get_secret_value(),)
+            trace = TraceRecorder(
+                Path(active_settings.trace_directory) / "app.trace.jsonl",
+                run_id="app",
+                secrets=secrets,
+            )
+        application.state.model_router = build_router(active_settings, trace=trace)
         logger.info(
             "application_starting",
             environment=active_settings.environment,
