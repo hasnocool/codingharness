@@ -57,26 +57,24 @@ CATALOG: tuple[ModelSpec, ...] = (
     ModelSpec("gemini", "gemini-2.5-flash", free_tier=True, context_window_tokens=1_048_576),
     ModelSpec("gemini", "gemini-2.5-flash-lite", free_tier=True, context_window_tokens=1_048_576),
     ModelSpec("gemini", "gemini-2.0-flash", free_tier=True, context_window_tokens=1_048_576),
+    # Live-verified $0-pricing entries (2026-12-30 discovery); the older
+    # llama-3.3/gemini-2.0 :free ids now 404 on chat completions.
+    ModelSpec("openrouter", "openrouter/free", free_tier=True, context_window_tokens=131_072),
     ModelSpec(
         "openrouter",
-        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemma-4-31b-it:free",
         free_tier=True,
         context_window_tokens=131_072,
     ),
-    ModelSpec(
-        "openrouter",
-        "google/gemini-2.0-flash-exp:free",
-        free_tier=True,
-        context_window_tokens=1_048_576,
-    ),
-    ModelSpec("nvidia", "google/gemma-3-12b-it", free_tier=True, context_window_tokens=131_072),
+    # Only this NVIDIA model was chat-verified live (2026-12-30): other
+    # /models-listed ids (gemma-3-*, starcoder2) 404 on chat completions
+    # and kimi-k3.1-pro/minimax-m3.1-flash timed out at 55s.
     ModelSpec(
         "nvidia",
         "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
         free_tier=True,
         context_window_tokens=131_072,
     ),
-    ModelSpec("nvidia", "moonshotai/kimi-k3.1-pro", free_tier=True, context_window_tokens=131_072),
     ModelSpec(
         "huggingface",
         "meta-llama/Llama-3.3-70B-Instruct",
